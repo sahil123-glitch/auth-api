@@ -100,6 +100,22 @@ async def login(request: Request):
     }
 
 
+@app.get("/public/info")
+def public_info():
+    return {"message": "Welcome stranger! This info is public."}
+
+
+@app.get("/protected/profile")
+def protected_profile(request: Request):
+    auth = request.headers.get("Authorization")
+    if not auth or not auth.startswith("Bearer ") or not auth[7:].strip():
+        return JSONResponse(
+            status_code=401, content={"error": "Access token required"}
+        )
+    token = auth[7:].strip()
+    return {"message": "Token present (not yet verified)", "token_preview": token[:12] + "..."}
+
+
 if __name__ == "__main__":
     import uvicorn
 
