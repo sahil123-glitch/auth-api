@@ -126,7 +126,15 @@ async def login(request: Request):
         result = supabase.auth.sign_in_with_password(
             {"email": email.strip(), "password": password}
         )
-    except Exception:
+    except Exception as exc:
+        message = str(exc)
+        if "Email not confirmed" in message:
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "error": "Email not confirmed. In Supabase: Authentication → Providers → Email → turn OFF Confirm email"
+                },
+            )
         return JSONResponse(
             status_code=401, content={"error": "Invalid login credentials"}
         )
