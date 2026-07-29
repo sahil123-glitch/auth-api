@@ -1,7 +1,12 @@
-from fastapi import FastAPI, Request
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from supabase_client import PORT, supabase
+
+security = HTTPBearer(auto_error=False)
 
 app = FastAPI(
     title="Auth API",
@@ -16,7 +21,43 @@ def on_startup():
     print("Server running and connected to Supabase")
 
 
-@app.get("/")
+class AuthError(Exception):
+    def __init__(self, status_code: int, error: str):
+        self.status_code = status_code
+        self.error = error
+
+
+@app.exception_handler(AuthError)
+async def auth_error_handler(_request: Request, exc: AuthError):
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.error})
+
+
+def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> dict:
+    """Reusable auth dependency — verifies Bearer JWT via Supabase."""
+    if credentials is None or not credentials.credentials:
+        raise AuthError(401, "Access token required")
+
+    token = credentials.credentials
+    try:
+        result = supabase.auth.get_user(token)
+    except Exception:
+        raise AuthError(401, "Invalid or expired token") from None
+
+    user = result.user
+    if user is None:
+        raise AuthError(401, "Invalid or expired token")
+
+    return {
+        "id": user.id,
+        "email": user.email,
+        "created_at": str(user.created_at) if user.created_at else None,
+        "token": token,
+    }
+
+
+@app.get("/", summary="API info")
 def root():
     return {
         "name": "Auth API",
@@ -26,13 +67,15 @@ def root():
             "/auth/login",
             "/auth/logout",
             "/protected/profile",
+            "/protected/dashboard",
             "/public/info",
         ],
     }
 
 
-@app.post("/auth/signup", status_code=201)
+@app.post("/auth/signup", status_code=201, summary="Create an account")
 async def signup(request: Request):
+    """Register a new user with email and password via Supabase Auth."""
     try:
         body = await request.json()
     except Exception:
@@ -46,7 +89,11 @@ async def signup(request: Request):
     if not isinstance(password, str) or not password:
         return JSONResponse(status_code=400, content={"error": "password is required"})
 
-    result = supabase.auth.sign_up({"email": email.strip(), "password": password})
+    try:
+        result = supabase.auth.sign_up({"email": email.strip(), "password": password})
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+
     if result.user is None:
         return JSONResponse(status_code=400, content={"error": "Signup failed"})
 
@@ -59,8 +106,9 @@ async def signup(request: Request):
     }
 
 
-@app.post("/auth/login")
+@app.post("/auth/login", summary="Log in and get a JWT")
 async def login(request: Request):
+    """Authenticate and return access_token + refresh_token."""
     try:
         body = await request.json()
     except Exception:
@@ -100,37 +148,38 @@ async def login(request: Request):
     }
 
 
-@app.get("/public/info")
+@app.post("/auth/logout", status_code=204, summary="Log out")
+def logout(user: Annotated[dict, Depends(get_current_user)]):
+    """Invalidate the current session. Requires a valid Bearer token."""
+    try:
+        supabase.auth.sign_out()
+    except Exception:
+        pass
+    return Response(status_code=204)
+
+
+@app.get("/public/info", summary="Public info (no auth)")
 def public_info():
+    """Anyone can call this — no token needed."""
     return {"message": "Welcome stranger! This info is public."}
 
 
-@app.get("/protected/profile")
-def protected_profile(request: Request):
-    auth = request.headers.get("Authorization")
-    if not auth or not auth.startswith("Bearer ") or not auth[7:].strip():
-        return JSONResponse(
-            status_code=401, content={"error": "Access token required"}
-        )
-
-    token = auth[7:].strip()
-    try:
-        result = supabase.auth.get_user(token)
-    except Exception:
-        return JSONResponse(
-            status_code=401, content={"error": "Invalid or expired token"}
-        )
-
-    user = result.user
-    if user is None:
-        return JSONResponse(
-            status_code=401, content={"error": "Invalid or expired token"}
-        )
-
+@app.get("/protected/profile", summary="Get current user profile")
+def protected_profile(user: Annotated[dict, Depends(get_current_user)]):
+    """Returns the authenticated user's id, email, and created_at."""
     return {
-        "id": user.id,
-        "email": user.email,
-        "created_at": str(user.created_at) if user.created_at else None,
+        "id": user["id"],
+        "email": user["email"],
+        "created_at": user["created_at"],
+    }
+
+
+@app.get("/protected/dashboard", summary="Protected dashboard")
+def protected_dashboard(user: Annotated[dict, Depends(get_current_user)]):
+    """Second protected route — proves the auth dependency is reusable."""
+    return {
+        "message": f"Welcome to your dashboard, {user['email']}",
+        "user_id": user["id"],
     }
 
 
